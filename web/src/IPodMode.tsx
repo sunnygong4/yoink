@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { api, type Album, type Artist, type CatalogResults, type CatalogSong, type Lyrics, type PlaylistSummary, type Song, type Source, type Upload, type User } from './api'
+import { api, type Album, type Artist, type CatalogResults, type CatalogSong, type ClassicalWork, type ComposerPage, type Lyrics, type PlaylistSummary, type Song, type Source, type Upload, type User } from './api'
 import { albumPage } from './Pages'
+import { genreLabel, shortName, shuffleWorks } from './Classical'
 import { freshName } from './Playlists'
 import { uploadSong } from './Rows'
 import { getQuality, type Quality, setQuality } from './quality'
@@ -20,7 +21,7 @@ export type PodProps = {
   saved: Set<string>
   online: boolean
   phone: IPod                                  // songs saved on this phone
-  preview: (s: CatalogSong) => Promise<void>   // a catalog song that isn't in the library: fetch it and play it
+  preview: (s: CatalogSong, how?: 'now' | 'end') => Promise<void>   // a catalog song that isn't in the library: fetch it and play it (or queue it)
   listen: (r: Source) => Promise<void>         // the same for a YouTube find
   onSong: (s: Song) => void
   onLogout: () => void
@@ -113,21 +114,33 @@ export default function IPodMode({ q, tr, song, lyrics, volume, setVolume, reren
   const [query, setQuery] = useState('')
   const [suggest, setSuggest] = useState<string[]>([])
   const [results, setResults] = useState<CatalogResults | null>(null)
-  const [finds, setFinds] = useState<Upload[]>([])   // YouTube finds, when the catalog hardly knows the song
+  const [finds, setFinds] = useState<Upload[] | null>(null)   // YouTube finds (looked for at once when the catalog hardly knows the song)
+  const [ytBusy, setYtBusy] = useState(false)
   const [searching, setSearching] = useState(false)
   const [recent, setRecent] = useState<string[]>(readRecent)
-  const [remote, setRemote] = useState<Record<string, Artist | Album | 'error'>>({})   // catalog artist / album pages
+  const [remote, setRemote] = useState<Record<string, unknown>>({})   // catalog artist / album pages, the Classical catalog
   const asked = useRef(new Set<string>())
   // which catalog page a screen shows (and how to load it)
-  const remoteFor = (s: Screen): [string, () => Promise<Artist | Album>] | null => {
-    if (s.kind !== 'list' || !s.arg) return null
-    if (s.id === 'catArtist') return [`artist:${s.arg}`, () => api.artist(s.arg!)]
+  const remoteFor = (s: Screen): [string, () => Promise<unknown>][] => {
+    if (s.kind !== 'list') return []
+    if (s.id === 'classical') return [['cl:home', () => api.classical()]]
+    if (!s.arg) return []
+    if (s.id === 'catArtist') return [[`artist:${s.arg}`, () => api.artist(s.arg!)]]
     if (s.id === 'catAlbum') {
       const ref = JSON.parse(s.arg) as { artist: string; title: string; id?: number | null }
       const page = albumPage(ref.artist, ref.title, ref.id) as { key: string; id?: number }
-      return [`album:${page.key}|${page.id ?? ''}`, () => api.album(page.key, page.id)]
+      return [[`album:${page.key}|${page.id ?? ''}`, () => api.album(page.key, page.id)]]
     }
-    return null
+    if (s.id === 'composer' || s.id === 'composerWorks') {
+      const c = s.id === 'composer' ? s.arg : (JSON.parse(s.arg) as { c: string }).c
+      return [[`cl:composer:${c}`, () => api.composer(c)], [`cl:genres:${c}`, () => api.classicalGenres(c)]]
+    }
+    if (s.id === 'work') {
+      const w = JSON.parse(s.arg) as { name: string; composer: string }
+      const term = `${w.composer} ${shortName(w.name)}`
+      return [[`cl:rec:${term}`, () => api.catalog(term)]]
+    }
+    return []
   }
   const [picks, setPicks] = useState<CatalogSong[] | null>(null)
   // playlists: the list of them, and each one's songs (loaded as their screens open)
@@ -225,6 +238,13 @@ export default function IPodMode({ q, tr, song, lyrics, volume, setVolume, reren
     go: () => list('catalogSong', c.title, JSON.stringify(c)),
   })
   const save = (songs: Song[]) => p.phone.sync(songs, [])
+  const composerLabel = (c: { name: string; zh?: string | null }) => (getLang() === 'zh' && c.zh ? c.zh : c.name)
+  // 随机播放 in Classical: random works, each as a recording from the catalog (the first plays, a few more queue up)
+  function shuffleClassical(composer: string, works: ClassicalWork[]) {
+    if (!works.length || busy) return
+    setBusy(t('shuffleFinding'))
+    shuffleWorks(composer, works, p.preview, () => { setBusy(''); openNow() }, () => message(t('classical'), t('shuffleNothing')))
+  }
   const syncing = p.phone.progress && !p.phone.progress.finished ? p.phone.progress : null
 
   function items(s: Extract<Screen, { kind: 'list' }>): Item[] {
@@ -240,6 +260,7 @@ export default function IPodMode({ q, tr, song, lyrics, volume, setVolume, reren
       case 'music': return [
         { label: t('podRecent'), more: true, go: () => list('recent', t('podRecent')) },
         { label: t('playlistsHeading'), more: true, dim: !p.online, go: () => p.online && list('playlists', t('playlistsHeading')) },
+        { label: t('classical'), more: true, dim: !p.online, go: () => p.online && list('classical', t('classical')) },
         { label: t('podArtists'), more: true, go: () => list('artists', t('podArtists')) },
         { label: t('podAlbums'), more: true, go: () => list('albums', t('podAlbums')) },
         { label: t('podSongs'), more: true, go: () => list('songs', t('podSongs')) },
@@ -288,7 +309,7 @@ export default function IPodMode({ q, tr, song, lyrics, volume, setVolume, reren
         return songs.map((x, i) => ({ label: x.title, right: mainArtist(x), go: () => playList(songs, i) }))
       }
       case 'catArtist': {   // an artist from the catalog: their best-known songs and albums
-        const a = remote[remoteFor(s)![0]] as Artist | 'error' | undefined
+        const a = remote[remoteFor(s)[0][0]] as Artist | 'error' | undefined
         if (!a) return [{ label: t('forYouLoading'), dim: true }]
         if (a === 'error') return [{ label: t('podError'), dim: true }]
         const mine = pool.some(x => flat(mainArtist(x)) === flat(a.name))
@@ -303,7 +324,7 @@ export default function IPodMode({ q, tr, song, lyrics, volume, setVolume, reren
         ]
       }
       case 'catAlbum': {   // an album from the catalog: its tracks
-        const al = remote[remoteFor(s)![0]] as Album | 'error' | undefined
+        const al = remote[remoteFor(s)[0][0]] as Album | 'error' | undefined
         if (!al) return [{ label: t('forYouLoading'), dim: true }]
         if (al === 'error') return [{ label: t('podError'), dim: true }]
         const ready = al.tracks.map(libFor).filter((x): x is Song => !!x && x.status === 'ready')
@@ -352,6 +373,43 @@ export default function IPodMode({ q, tr, song, lyrics, volume, setVolume, reren
           catch (e) { message(t('podError'), (e as Error).message) }
         } },
       ]
+      case 'classical': {   // the Classical catalog (IMSLP): its composers
+        const home = remote['cl:home'] as { composers: ComposerPage[] } | 'error' | undefined
+        if (!home) return [{ label: t('forYouLoading'), dim: true }]
+        if (home === 'error') return [{ label: t('podError'), dim: true }]
+        return home.composers.map(c => ({ label: composerLabel(c), right: getLang() === 'zh' && c.zh ? c.name : '', more: true,
+          go: () => list('composer', composerLabel(c), c.category) }))
+      }
+      case 'composer': case 'composerWorks': {   // a composer: shuffle, their works by genre; or one genre's works
+        const c = s.id === 'composer' ? s.arg! : (JSON.parse(s.arg!) as { c: string }).c
+        const g = s.id === 'composer' ? null : (JSON.parse(s.arg!) as { g: string }).g
+        const page = remote[`cl:composer:${c}`] as { name: string; works: ClassicalWork[] } | 'error' | undefined
+        const tags = remote[`cl:genres:${c}`] as Record<string, string[]> | 'error' | undefined
+        if (!page) return [{ label: t('forYouLoading'), dim: true }]
+        if (page === 'error') return [{ label: t('podError'), dim: true }]
+        const works = g ? page.works.filter(w => tags && tags !== 'error' && tags[w.page]?.includes(g)) : page.works
+        const shuffle = { label: t('shuffleWorks'), right: String(works.length), go: () => shuffleClassical(page.name, works) }
+        const work = (w: ClassicalWork) => ({ label: shortName(w.name), right: w.catalogue && !w.name.includes(w.catalogue) ? w.catalogue : '', more: true,
+          go: () => list('work', shortName(w.name), JSON.stringify({ page: w.page, name: w.name, composer: page.name })) })
+        if (s.id === 'composerWorks') return [shuffle, ...works.slice(0, 2000).map(work)]
+        const counts: Record<string, number> = {}
+        if (tags && tags !== 'error') for (const gs of Object.values(tags)) for (const x of gs) counts[x] = (counts[x] ?? 0) + 1
+        return [
+          shuffle,
+          { label: t('allWorks'), right: String(page.works.length), more: true, go: () => list('composerWorks', s.title, JSON.stringify({ c, g: '' })) },
+          ...(!tags ? [{ label: t('forYouLoading'), dim: true }] : Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([x, n]) => ({
+            label: genreLabel(x), right: String(n), more: true, go: () => list('composerWorks', genreLabel(x), JSON.stringify({ c, g: x })),
+          }))),
+        ]
+      }
+      case 'work': {   // a work: recordings of it from the catalog
+        const w = JSON.parse(s.arg!) as { name: string; composer: string }
+        const found = remote[remoteFor(s)[0][0]] as CatalogResults | 'error' | undefined
+        if (!found) return [{ label: t('searching'), dim: true }]
+        if (found === 'error') return [{ label: t('podError'), dim: true }]
+        if (!found.songs.length) return [{ label: t('nothingFound'), dim: true }]
+        return [{ label: w.composer, dim: true }, ...found.songs.map(catalogItem)]
+      }
       case 'picks': return [
         { label: `↻ ${t('forYouMore')}`, go: () => loadPicks(true) },
         ...(!picks ? [{ label: t('forYouLoading'), dim: true }] : !picks.length ? [{ label: t('forYouEmpty'), dim: true }] : picks.map(catalogItem)),
@@ -524,13 +582,28 @@ export default function IPodMode({ q, tr, song, lyrics, volume, setVolume, reren
         if (!live) return
         searched.current = term
         setResults(found)
-        setFinds(found.matched < 3 ? await api.uploads(term).catch(() => []) : [])
+        setFinds(null)
+        if (found.matched < 3) searchYouTube(term)   // the store hardly knows it: look on YouTube too
       } catch { /* offline, or the catalog's slow: the library's still there */ }
       if (live) setSearching(false)
     }, 350)
     return () => { live = false; clearTimeout(timer) }
   }, [query, top.kind])
-  void suggest; void setSuggest
+  // as you type, artists whose name starts like this (the full site's suggestions)
+  useEffect(() => {
+    const term = query.trim()
+    if (top.kind !== 'search' || !term || term.length < (/[\u3400-\u9fff]/.test(term) ? 1 : 2)) { setSuggest([]); return }
+    let live = true
+    const timer = setTimeout(() => { api.suggest(term).then(r => { if (live) setSuggest(r) }).catch(() => {}) }, 250)
+    return () => { live = false; clearTimeout(timer) }
+  }, [query, top.kind])
+  // nothing typed yet: You Might Like, as on the full site
+  useEffect(() => { if (top.kind === 'search' && !picks && p.online) loadPicks(false) }, [top.kind])
+  async function searchYouTube(term: string) {
+    setYtBusy(true)
+    try { const r = await api.uploads(term); if (searched.current === term) setFinds(r) } catch { if (searched.current === term) setFinds([]) }
+    setYtBusy(false)
+  }
   function remember(term: string) {
     const r = [term, ...recent.filter(x => x !== term)].slice(0, 8)
     setRecent(r)
@@ -545,17 +618,41 @@ export default function IPodMode({ q, tr, song, lyrics, volume, setVolume, reren
   function searchItems(): Item[] {
     const term = query.trim()
     if (!term) {
-      return recent.length ? [
-        { label: t('podRecentSearches'), head: true },
-        ...recent.map(r => ({ label: r, more: true, go: () => runSearch(r) })),
-        { label: t('podClearSearches'), dim: true, go: () => { setRecent([]); try { localStorage.removeItem(RECENT) } catch { /* private mode */ } } },
-      ] : [{ label: t('podSearchHint'), dim: true }]
+      return [
+        ...(recent.length ? [
+          { label: t('podRecentSearches'), head: true },
+          ...recent.map(r => ({ label: r, more: true, go: () => runSearch(r) })),
+          { label: t('podClearSearches'), dim: true, go: () => { setRecent([]); try { localStorage.removeItem(RECENT) } catch { /* private mode */ } } },
+        ] : [{ label: t('podSearchHint'), dim: true }]),
+        { label: t('forYou'), head: true },
+        ...(!picks ? [{ label: t('forYouLoading'), dim: true }] : !picks.length ? [{ label: t('forYouEmpty'), dim: true }]
+          : [...picks.map(catalogItem), { label: `↻ ${t('forYouMore')}`, go: () => loadPicks(true) }]),
+      ]
     }
     // (what's tapped is remembered as a recent search)
     const keep = (f?: () => void) => () => { remember(term); f?.() }
     const mine = libraryMatch(pool, term)
     const cat = results && searched.current === term ? results : null
     const out: Item[] = []
+    // still typing: the suggestions, as under the full site's search box
+    if (!cat && suggest.length) {
+      out.push({ label: t('podSuggestions'), head: true })
+      out.push(...suggest.slice(0, 5).map(a => ({ label: a, right: t('artistKind'), more: true, go: keep(() => list('catArtist', a, a)) })))
+    }
+    // then the full site's sections, in its order: top result, already on Yoinker, your library, artists, albums, songs, YouTube
+    const top_ = cat?.top
+    if (top_) {
+      out.push({ label: t('topResult'), head: true })
+      out.push(top_.kind === 'artist'
+        ? { label: top_.name, right: t('artistKind'), more: true, go: keep(() => list('catArtist', top_.name, top_.name)) }
+        : { label: top_.title, right: `${t('albumKind')} · ${leadArtist(top_.artist)}`, more: true,
+          go: keep(() => list('catAlbum', top_.title, JSON.stringify({ artist: top_.artist, title: top_.title, id: top_.id }))) })
+    }
+    if (cat?.local.length) {
+      out.push({ label: t('onServerTitle'), head: true })
+      out.push(...cat.local.map(l => ({ label: l.song.title, right: mainArtist(l.song),
+        go: keep(() => { p.onSong(l.song); q.play([l.song.id]); openNow() }) })))
+    }
     if (mine.artists.length || mine.albums.length || mine.songs.length) {
       out.push({ label: t('podInYourLibrary'), head: true })
       out.push(...mine.artists.slice(0, 3).map(a => ({ label: a, right: t('artistKind'), more: true, go: keep(() => list('artist', a, a)) })))
@@ -566,24 +663,27 @@ export default function IPodMode({ q, tr, song, lyrics, volume, setVolume, reren
       if (mine.songs.length > songs.length) out.push({ label: t('podAllLibrarySongs', { n: mine.songs.length }), more: true, go: keep(() => list('searchLib', term, term)) })
     }
     if (cat) {
-      if (cat.artists.length) {
+      const artists = cat.artists.filter(a => !(top_?.kind === 'artist' && a.name === top_.name))
+      if (artists.length) {
         out.push({ label: t('podArtists'), head: true })
-        out.push(...cat.artists.slice(0, 4).map(a => ({ label: a.name, right: a.genre || '', more: true, go: keep(() => list('catArtist', a.name, a.name)) })))
+        out.push(...artists.slice(0, 6).map(a => ({ label: a.name, right: a.genre || '', more: true, go: keep(() => list('catArtist', a.name, a.name)) })))
       }
       if (cat.albums.length) {
         out.push({ label: t('podAlbums'), head: true })
-        out.push(...cat.albums.slice(0, 6).map(a => ({ label: a.title, right: leadArtist(a.artist), more: true,
+        out.push(...cat.albums.slice(0, 10).map(a => ({ label: a.title, right: leadArtist(a.artist), more: true,
           go: keep(() => list('catAlbum', a.title, JSON.stringify({ artist: a.artist, title: a.title, id: a.id }))) })))
       }
       if (cat.songs.length) {
         out.push({ label: t('podSongs'), head: true })
         out.push(...cat.songs.map(c => { const it = catalogItem(c); return { ...it, go: keep(it.go) } }))
       }
-      if (finds.length) {
-        out.push({ label: 'YouTube', head: true })
+      out.push({ label: t('onYouTube'), head: true })
+      if (finds) {
         out.push(...finds.map(r => ({ label: r.name?.title || r.title, right: r.name?.artist || r.channel, more: true,
           go: keep(() => list('upload', r.title, JSON.stringify(r))) })))
-      }
+        if (!finds.length) out.push({ label: t('nothingOnYouTube'), dim: true })
+      } else if (ytBusy) out.push({ label: t('searchingYouTube'), dim: true })
+      else out.push({ label: t('searchYouTube', { q: term }), go: keep(() => searchYouTube(term)) })
     }
     if (searching) out.push({ label: t('searching'), dim: true })
     else if (!out.length) out.push({ label: t('nothingOnYouTube'), dim: true })
@@ -638,7 +738,7 @@ export default function IPodMode({ q, tr, song, lyrics, volume, setVolume, reren
     tick()
     if (top.kind === 'list' || top.kind === 'search') {
       const at = i ?? top.sel
-      if (at === -1) { input.current?.focus(); return }   // the search bar: type (in the click, so a phone's keyboard opens)
+      if (at === -1) { input.current?.focus({ preventScroll: true }); return }   // the search bar: type (in the click, so a phone's keyboard opens)
       if (current[at]?.head) return
       if (i !== undefined) setTop(s => (s.kind === 'list' || s.kind === 'search' ? { ...s, sel: at } : s))
       current[at]?.go?.()
@@ -650,7 +750,7 @@ export default function IPodMode({ q, tr, song, lyrics, volume, setVolume, reren
   function menu() {
     tick()
     // in search, MENU first clears what's typed (like Cancel), then goes back
-    if (top.kind === 'search' && query) { setQuery(''); setResults(null); setFinds([]); searched.current = ''; return }
+    if (top.kind === 'search' && query) { setQuery(''); setResults(null); setFinds(null); searched.current = ''; return }
     if (stack.length > 1) setStack(st => st.slice(0, -1))
   }
   const playPause = () => { tick(); tr.toggle() }
@@ -742,15 +842,15 @@ export default function IPodMode({ q, tr, song, lyrics, volume, setVolume, reren
     addEventListener('keydown', onKey)
     return () => removeEventListener('keydown', onKey)
   }, [])
-  useEffect(() => { if (top.kind === 'search' && !query) setTimeout(() => input.current?.focus(), 50) }, [top.kind])
+  useEffect(() => { if (top.kind === 'search' && !query) setTimeout(() => input.current?.focus({ preventScroll: true }), 50) }, [top.kind])
   // a catalog artist / album screen: its page, loaded once
   useEffect(() => {
-    const r = remoteFor(top)
-    if (!r || asked.current.has(r[0])) return
-    const [key, load] = r
-    asked.current.add(key)
-    load().then(v => setRemote(m => ({ ...m, [key]: v })))
-      .catch(() => { asked.current.delete(key); setRemote(m => ({ ...m, [key]: 'error' })) })
+    for (const [key, load] of remoteFor(top)) {
+      if (asked.current.has(key)) continue
+      asked.current.add(key)
+      load().then(v => setRemote(m => ({ ...m, [key]: v })))
+        .catch(() => { asked.current.delete(key); setRemote(m => ({ ...m, [key]: 'error' })) })
+    }
   }, [top])
   // a new search's results start at their first row; nothing typed yet, at the search bar
   useEffect(() => {
@@ -881,7 +981,7 @@ export default function IPodMode({ q, tr, song, lyrics, volume, setVolume, reren
       <form className={'pod-search' + (top.sel === -1 ? ' sel' : '')} onSubmit={e => { e.preventDefault(); input.current?.blur(); runSearch(query) }}>
         <input ref={input} value={query} placeholder={t('searchPlaceholder')} enterKeyHint="search"
           onChange={e => setQuery(e.target.value)} />
-        {query && <button type="button" className="pod-clear" aria-label={t('podClearSearches')} onClick={() => { setQuery(''); input.current?.focus() }}>✕</button>}
+        {query && <button type="button" className="pod-clear" aria-label={t('podClearSearches')} onClick={() => { setQuery(''); input.current?.focus({ preventScroll: true }) }}>✕</button>}
       </form>
       <div className="pod-under">{listView(current, top.sel, top.top, visible)}</div>
     </>

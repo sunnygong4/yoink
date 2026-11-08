@@ -27,7 +27,7 @@ const GENRE: Record<string, [string, string]> = {
   scherzo: ['Scherzos', '谐谑曲'], impromptu: ['Impromptus', '即兴曲'], rhapsody: ['Rhapsodies', '狂想曲'], romance: ['Romances', '浪漫曲'],
   march: ['Marches', '进行曲'], dance: ['Dances', '舞曲'], rondo: ['Rondos', '回旋曲'],
 }
-const genreLabel = (g: string) => (GENRE[g] ? GENRE[g][getLang() === 'zh' ? 1 : 0] : g)
+export const genreLabel = (g: string) => (GENRE[g] ? GENRE[g][getLang() === 'zh' ? 1 : 0] : g)
 const infoLabel = (k: string) => (getLang() === 'zh' ? INFO_ZH[k] ?? k : k)
 
 const composerName = (c: { name: string; zh?: string | null }) => (getLang() === 'zh' && c.zh ? `${c.zh} · ${c.name}` : c.name)
@@ -130,13 +130,14 @@ export function ClassicalHome({ open }: { open: (p: Page) => void }) {
 }
 
 // a work's name to search recordings by: without IMSLP's (Composer, Name) tail
-const shortName = (name: string) => name.replace(/\s*\([^)]*\)\s*$/, '')
+export const shortName = (name: string) => name.replace(/\s*\([^)]*\)\s*$/, '')
 // the words that say which work a recording is (catalogue numbers, titles), for telling a real match from a near one
 const words = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').split(/[^\p{L}\p{N}]+/u).filter(x => x.length > 2)
 
 // 随机播放: random works of this composer (the ones the filter shows), each as a recording from the catalog;
 // the first plays now, a few more go in the queue behind it
-async function shuffleWorks(composer: string, works: ClassicalWork[], preview: (c: CatalogSong, how: 'now' | 'end') => Promise<void>, started: () => void) {
+export async function shuffleWorks(composer: string, works: ClassicalWork[], preview: (c: CatalogSong, how: 'now' | 'end') => Promise<void>, started: () => void,
+  nothing: () => void = () => alert(t('shuffleNothing'))) {
   const pool = [...works].sort(() => Math.random() - 0.5)
   let played = 0
   const recording = async (w: ClassicalWork) => {
@@ -155,7 +156,7 @@ async function shuffleWorks(composer: string, works: ClassicalWork[], preview: (
       } catch { /* that one couldn't be fetched: the next */ }
     }
   }
-  if (!played) { started(); alert(t('shuffleNothing')) }
+  if (!played) { started(); nothing() }
 }
 
 export function ComposerPage({ name, open, preview }: { name: string; open: (p: Page) => void; preview: (c: CatalogSong, how: 'now' | 'end') => Promise<void> }) {
