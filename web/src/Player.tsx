@@ -1,3 +1,4 @@
+import { moreByComposer } from './Classical'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, fmtTime, report, type GroupState, type Song } from './api'
 import { t } from './i18n'
@@ -114,14 +115,25 @@ export default function Player({ q, byId, onSong, open, saved, online, pod, rere
   }, [volume])
 
   // smart play: near the end of the last song, fetch a similar one so it's downloaded by the time it's needed
+  // (a composer shuffle: another of their works instead; an album shuffle: the album just ends)
   const recommend = useCallback(async () => {
-    if (!song || asked.current.has(song.id)) return
+    if (!song || asked.current.has(song.id) || q.scope?.kind === 'album') return
     asked.current.add(song.id)
     setSmartBusy(true)
     try {
-      const s = await api.radio(song.id, [...q.played, ...q.ids])
-      onSong(s)
-      q.appendRecommended(s.id)
+      if (q.scope?.kind === 'composer') {
+        const had = new Set([...q.played, ...q.ids])
+        const c = await moreByComposer(q.scope, x => !!x.song_id && had.has(x.song_id))
+        if (c) {
+          const s = await api.preview(c)
+          onSong(s)
+          q.appendRecommended(s.id)
+        }
+      } else {
+        const s = await api.radio(song.id, [...q.played, ...q.ids])
+        onSong(s)
+        q.appendRecommended(s.id)
+      }
     } catch { /* nothing to recommend: the queue just ends */ }
     setSmartBusy(false)
   }, [song, q, onSong])
@@ -147,9 +159,9 @@ export default function Player({ q, byId, onSong, open, saved, online, pod, rere
   }, [song, q, onSong])
 
   useEffect(() => {
-    if (together || !q.smart || q.repeat !== 'off' || !isLast || !ready || !duration) return
+    if (together || !(q.smart || q.scope) || q.repeat !== 'off' || !isLast || !ready || !duration) return
     if (duration - time < SMART_AHEAD || time / duration > 0.6) recommend()
-  }, [q.smart, q.repeat, isLast, ready, duration, time, recommend])
+  }, [q.smart, q.scope, q.repeat, isLast, ready, duration, time, recommend])
 
   // ---------- listening together: follow the group's play state ----------
   const group = useRef<GroupState | null>(null)
@@ -213,7 +225,7 @@ export default function Player({ q, byId, onSong, open, saved, online, pod, rere
     if (audio.current?.src === SILENCE) return   // the iPhone unlock sound, not a song
     if (together) { send({ action: 'next', from_index: group.current?.session?.index }); return }   // once, for everyone
     if (q.repeat === 'one') { seek(0); audio.current?.play(); return }
-    if (isLast && q.repeat === 'off' && q.smart) await recommend()   // short song: it may not have asked yet
+    if (isLast && q.repeat === 'off' && (q.smart || q.scope)) await recommend()   // short song: it may not have asked yet
     q.next()
   }
 

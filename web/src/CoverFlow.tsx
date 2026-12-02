@@ -5,11 +5,12 @@ import * as I from './icons'
 export type FlowAlbum = { key: string; album: string; artist: string; cover: string | null; count: number }
 
 /** iTunes' Cover Flow: the library's albums in one row; the picked one faces you, the rest turn away. */
-export default function CoverFlow({ albums, picked, onPick, onPlay, onOpen }: {
+export default function CoverFlow({ albums, picked, onPick, onPlay, onShuffle, onOpen }: {
   albums: FlowAlbum[]
   picked: string | null
   onPick: (key: string | null) => void
   onPlay: (key: string) => void
+  onShuffle: (a: FlowAlbum) => void   // its songs in a random order, and only them
   onOpen: (a: FlowAlbum) => void
 }) {
   const row = useRef<HTMLDivElement>(null)
@@ -56,6 +57,7 @@ export default function CoverFlow({ albums, picked, onPick, onPlay, onOpen }: {
           <span className="flow-sub">{current.artist} · {t('nSongs', { n: current.count })}</span>
           <span className="flow-actions">
             <button onClick={() => onPlay(current.key)}><I.Play size={11} /> {t('play')}</button>
+            <button onClick={() => onShuffle(current)}><I.Shuffle size={11} /> {t('shuffle')}</button>
             <button onClick={() => onPick(null)}>{t('showAll')}</button>
           </span>
         </> : <span className="flow-sub">{t('flowHint', { n: albums.length })}</span>}

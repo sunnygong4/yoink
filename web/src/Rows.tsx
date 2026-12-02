@@ -1,3 +1,4 @@
+import type { Scope } from './queue'
 import { useEffect, useRef, useState } from 'react'
 import { api, fmtTime, type CatalogSong, type Song, type Source, type Upload, type UploadSong } from './api'
 import { errorText, t } from './i18n'
@@ -10,13 +11,14 @@ import { leadArtist } from './text'
 
 export type Actions = {
   play: (ids: string[], start?: number) => void
+  playShuffled?: (ids: string[], scope?: Scope | null) => void   // in a random order, staying within that scope
   playNext: (id: string) => void
   enqueue: (id: string) => void
   // ▶ on a song that isn't in the library: just listen (how: now, next, or at the end of the queue)
   preview: (s: CatalogSong, how?: How) => Promise<void>
   listen: (r: Source, how?: How) => Promise<void>         // the same, for an upload found on YouTube
   // an album, in order from a track: the ones not in the library fetched one at a time, each while the one before plays
-  playAlbum?: (tracks: AlbumTrack[], from?: number) => void
+  playAlbum?: (tracks: AlbumTrack[], from?: number, shuffle?: string) => void   // shuffle: the album's title
 }
 export type AlbumTrack = { track: CatalogSong; id?: string }   // id: the library's copy, ready to play
 

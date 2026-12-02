@@ -145,7 +145,10 @@ function Main({ user, onLogout }: { user: User; onLogout: () => void }) {
   const queueNow = useRef(q.current)
   queueNow.current = q.current
   const albumRun = useRef(0)
-  const playAlbum = useCallback(async (tracks: AlbumTrack[], from = 0) => {
+  const playAlbum = useCallback(async (tracks: AlbumTrack[], from = 0, shuffle?: string) => {
+    // Shuffle: the tracks in a random order, and the queue stays within the album (no smart play after it)
+    if (shuffle) tracks = [...tracks].sort(() => Math.random() - 0.5)
+    const scope = shuffle ? { kind: 'album' as const, title: shuffle } : null
     const run = ++albumRun.current
     const ids: string[] = []
     const live = () => albumRun.current === run && (!ids.length || ids.includes(queueNow.current ?? ''))
@@ -158,7 +161,7 @@ function Main({ user, onLogout }: { user: User; onLogout: () => void }) {
         if (!live()) return
       }
       if (ids.length) q.enqueue(id)
-      else { q.play([id]); queueNow.current = id }   // (before the next render says so)
+      else { q.play([id], 0, scope); queueNow.current = id }   // (before the next render says so)
       ids.push(id)
       // the next one waits until this one's downloaded (or a few minutes, or the album's stopped)
       for (let waited = 0; waited < 240 && live(); waited++) {
@@ -169,7 +172,7 @@ function Main({ user, onLogout }: { user: User; onLogout: () => void }) {
       }
     }
   }, [onSong, q, refresh])
-  const actions = { play: q.play, playNext: q.playNext, enqueue: q.enqueue, preview, listen, playAlbum }
+  const actions = { play: q.play, playNext: q.playNext, enqueue: q.enqueue, preview, listen, playAlbum, playShuffled: q.playShuffled }
   const common = { ...actions, byId, library, currentId: q.current, open }
 
   // ---------- the first-run tutorial (everyone does it once; ? in the sidebar plays it again) ----------
@@ -309,7 +312,7 @@ function Main({ user, onLogout }: { user: User; onLogout: () => void }) {
           {page.kind === 'user' && <ProfilePage key={page.name} name={page.name} me={user.name} open={open} play={q.play} onSong={onSong} onFriends={loadFriends} />}
           {page.kind === 'groups' && <GroupsPage open={open} />}
           {page.kind === 'classical' && <ClassicalHome open={open} />}
-          {page.kind === 'composer' && <ComposerPage key={page.name} name={page.name} open={open} preview={preview} />}
+          {page.kind === 'composer' && <ComposerPage key={page.name} name={page.name} open={open} preview={preview} setScope={q.setScope} />}
           {page.kind === 'work' && <WorkPage key={page.page} page={page.page} open={open} />}
           {page.kind === 'scores' && <ScoresPage open={open} />}
           {page.kind === 'playlist' && <PlaylistPage key={page.id} id={page.id} currentId={q.current} open={open} play={q.play}
@@ -399,7 +402,7 @@ function groupAlbums(songs: Song[]): Item[] {
 
 type View = 'songs' | 'albums' | 'artists'
 
-function Library({ lists, onLists, view, onView, onSong, songs, saved, online, currentId, open, onImport, onRemove, play, playNext, enqueue }: Actions & {
+function Library({ lists, onLists, view, onView, onSong, songs, saved, online, currentId, open, onImport, onRemove, play, playShuffled, playNext, enqueue }: Actions & {
   lists: PlaylistSummary[]; onLists: () => void
   view: View; onView: (v: View) => void; onSong: (s: Song) => void
   songs: Song[]; saved: Set<string>; online: boolean
@@ -563,6 +566,7 @@ function Library({ lists, onLists, view, onView, onSong, songs, saved, online, c
           return (ia < 0 ? 1e9 : ia) - (ib < 0 ? 1e9 : ib)
         })} picked={pickedSongs ? picked : null} onPick={setPicked}
           onPlay={k => play((flowSongs.get(k) ?? []).filter(s => s.status === 'ready').map(s => s.id))}
+          onShuffle={a => playShuffled?.((flowSongs.get(a.key) ?? []).filter(s => s.status === 'ready').map(s => s.id), { kind: 'album', title: a.album })}
           onOpen={a => open(albumPage(a.artist, a.album))} />
       )}
       {editing && <EditSong song={editing} onClose={() => setEditing(null)} onSaved={onSong} />}

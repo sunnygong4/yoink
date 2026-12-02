@@ -416,6 +416,10 @@ export function AlbumPage({ pageKey, albumId, byId, currentId, open, onSong, ...
           <button onClick={() => playFrom(0)} title={playable.length < al.tracks.length ? t('playAlbumHint') : undefined}>
             <I.Play size={11} /> {playable.length === al.tracks.length ? t('playAlbum', { n: playable.length }) : t('play')}
           </button>
+          <button onClick={() => actions.playAlbum?.(al.tracks.map(r => { const s = lib(r); return { track: r, id: s?.status === 'ready' ? s.id : undefined } }), 0, al.title)}
+            title={t('shuffleAlbumHint')}>
+            <I.Shuffle size={11} /> {t('shuffle')}
+          </button>
           {playable.length < al.tracks.length && (
             <button onClick={addAll}><I.Plus size={11} /> {t('addAlbum')}</button>
           )}

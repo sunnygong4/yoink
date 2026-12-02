@@ -4,6 +4,11 @@ import { useCallback, useEffect, useState } from 'react'
 // Saved per device, so a reload picks up where you were.
 
 export type Repeat = 'off' | 'all' | 'one'
+/** What the queue is playing from, when it's a shuffle that should stay there: a composer's works (more of them keep
+ * coming, never other music), or one album (it ends with the album). null: anything, smart play as usual. */
+export type Scope =
+  | { kind: 'composer'; name: string; label: string; genre?: string; filter?: string }   // name: IMSLP's category
+  | { kind: 'album'; title: string }
 
 type State = {
   ids: string[]
@@ -13,10 +18,11 @@ type State = {
   shuffle: boolean
   smart: boolean
   played: string[]            // recently finished songs: smart play doesn't recommend them again
+  scope: Scope | null         // a shuffle that stays within a composer / an album
 }
 
 const SAVED = 'yoinker.queue'
-const EMPTY: State = { ids: [], pos: 0, original: null, repeat: 'off', shuffle: false, smart: true, played: [] }
+const EMPTY: State = { ids: [], pos: 0, original: null, repeat: 'off', shuffle: false, smart: true, played: [], scope: null }
 
 function load(): State {
   try {
@@ -51,15 +57,22 @@ export function useQueue() {
     try { localStorage.setItem(SAVED, JSON.stringify(q)) } catch { /* private mode */ }
   }, [q])
 
-  const play = useCallback((ids: string[], start = 0) => {
+  const play = useCallback((ids: string[], start = 0, scope: Scope | null = null) => {
     setAutoplay(true); setStarts(x => x + 1)
     setQ(s => {
-      if (!s.shuffle) return { ...s, ids, pos: start, original: null }
+      if (!s.shuffle) return { ...s, ids, pos: start, original: null, scope }
       // shuffle on: the chosen song first, the rest in random order
       const first = ids[start]
-      return { ...s, ids: [first, ...shuffled(ids.filter((_, i) => i !== start))], pos: 0, original: ids }
+      return { ...s, ids: [first, ...shuffled(ids.filter((_, i) => i !== start))], pos: 0, original: ids, scope }
     })
   }, [])
+  /** These songs in a random order (without turning Shuffle on for what's played next). */
+  const playShuffled = useCallback((ids: string[], scope: Scope | null = null) => {
+    if (!ids.length) return
+    setAutoplay(true); setStarts(x => x + 1)
+    setQ(s => ({ ...s, ids: shuffled(ids), pos: 0, original: null, scope }))
+  }, [])
+  const setScope = useCallback((scope: Scope | null) => setQ(s => ({ ...s, scope })), [])
 
   const playNext = useCallback((id: string) => {
     setQ(s => s.ids.length
@@ -68,12 +81,12 @@ export function useQueue() {
     setAutoplay(true)   // (no "play this": queueing a song leaves the one playing alone)
   }, [])
 
-  /** Straight to this song: it goes right after the current one, and plays. */
+  /** Straight to this song: it goes right after the current one, and plays (something else now: no shuffle scope). */
   const playNow = useCallback((id: string) => {
     setAutoplay(true); setStarts(x => x + 1)
     setQ(s => s.ids.length
-      ? { ...s, ids: [...s.ids.slice(0, s.pos + 1), id, ...s.ids.slice(s.pos + 1)], pos: s.pos + 1 }
-      : { ...s, ids: [id], pos: 0 })
+      ? { ...s, ids: [...s.ids.slice(0, s.pos + 1), id, ...s.ids.slice(s.pos + 1)], pos: s.pos + 1, scope: null }
+      : { ...s, ids: [id], pos: 0, scope: null })
   }, [])
 
   const enqueue = useCallback((id: string) => {
@@ -124,7 +137,7 @@ export function useQueue() {
   return {
     ...q, autoplay, starts, current: q.ids[q.pos] as string | undefined,
     play, playNext, enqueue, jump, remove, clearUpcoming, next, prev, toggleShuffle, cycleRepeat, toggleSmart,
-    appendRecommended, playNow,
+    appendRecommended, playNow, playShuffled, setScope,
   }
 }
 

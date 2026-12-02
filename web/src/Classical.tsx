@@ -3,6 +3,9 @@ import { api, type CatalogSong, type ClassicalWork, type ComposerPage as Compose
 import { getLang, t } from './i18n'
 import * as I from './icons'
 import type { Page } from './Pages'
+import type { Scope } from './queue'
+
+type ComposerScope = Extract<Scope, { kind: 'composer' }>
 
 // The Classical catalog: composers, their works and the works' scores, from IMSLP (the Petrucci Music Library).
 // Scores open on IMSLP's own pages (its copyright notice and download); the ones you keep are in My scores.
@@ -134,32 +137,86 @@ export const shortName = (name: string) => name.replace(/\s*\([^)]*\)\s*$/, '')
 // the words that say which work a recording is (catalogue numbers, titles), for telling a real match from a near one
 const words = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').split(/[^\p{L}\p{N}]+/u).filter(x => x.length > 2)
 
-// 随机播放: random works of this composer (the ones the filter shows), each as a recording from the catalog;
-// the first plays now, a few more go in the queue behind it
-export async function shuffleWorks(composer: string, works: ClassicalWork[], preview: (c: CatalogSong, how: 'now' | 'end') => Promise<void>, started: () => void,
-  nothing: () => void = () => alert(t('shuffleNothing'))) {
-  const pool = [...works].sort(() => Math.random() - 0.5)
-  let played = 0
-  const recording = async (w: ClassicalWork) => {
-    const name = shortName(w.name)
-    const found = await api.catalog(`${composer} ${name}`).catch(() => null)
-    const want = new Set(words(name))
-    return found?.songs.find(x => words(`${x.title} ${x.album ?? ''}`).some(k => want.has(k)))
+// uploads that aren't the work as written: slowed / sped-up / remixes / ringtones...
+const JUNK = /slowed|reverb|sped.?up|nightcore|lo-?fi|\b8d\b|remix|ringtone|karaoke|bass.?boost|\btrap\b|\bcover\b|\bbeat\b/i
+const squash = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]/gu, '')
+// a work's catalogue number (BWV 593, K. 550, Op. 9 No. 2), squashed: from IMSLP's column or the name
+const catalogueOf = (w: ClassicalWork) => squash(w.catalogue
+  || w.name.match(/\b(?:BWV|KV|K|Op|Hob|RV|HWV|WoO|TWV|Sz|D|S|L)\.?\s*[\w.:]+(?:,?\s*No\.?\s*\d+)?/i)?.[0] || '')
+
+/** A catalog recording of this work by this composer: the work's words in its name, and either the composer named
+ * (title, album or artist) or the work's catalogue number in it. Not a cover by someone else of a same-named piece. */
+async function recordingOf(composer: string, w: ClassicalWork) {
+  const name = shortName(w.name)
+  const found = await api.catalog(`${composer} ${name}`).catch(() => null)
+  const want = new Set(words(name))
+  const surname = squash(composer.split(/\s+/).pop() || '')
+  const cat = catalogueOf(w)
+  return found?.songs.find(x => {
+    const hay = `${x.title} ${x.album ?? ''}`
+    if (JUNK.test(`${hay} ${x.artist}`) || !words(hay).some(k => want.has(k))) return false
+    return (surname && words(`${hay} ${x.artist}`).some(k => squash(k) === surname))
+      || (cat.length >= 3 && /\d/.test(cat) && squash(hay).includes(cat))
+  })
+}
+
+// the works each composer shuffle has played already (so more of them aren't the same ones)
+const usedWorks = new Map<string, Set<string>>()
+
+/** The works a composer shuffle draws from: theirs, in the genre / matching the filter it was started with. */
+async function scopeWorks(scope: ComposerScope): Promise<ClassicalWork[]> {
+  let ws = (await api.composer(scope.name)).works
+  if (scope.genre) {
+    const tags = await api.classicalGenres(scope.name).catch(() => ({} as Record<string, string[]>))
+    ws = ws.filter(w => tags[w.page]?.includes(scope.genre!))
   }
-  // a few works looked up at once (most have a recording; some don't)
-  for (let i = 0; i < 16 && played < 5; i += 4) {
-    for (const hit of await Promise.all(pool.slice(i, i + 4).map(recording))) {
-      if (!hit || played >= 5) continue
-      try {
-        await preview(hit, played === 0 ? 'now' : 'end')
-        if (++played === 1) started()
-      } catch { /* that one couldn't be fetched: the next */ }
+  if (scope.filter) ws = ws.filter(w => w.name.toLowerCase().includes(scope.filter!.toLowerCase()))
+  return ws
+}
+
+/** Random works (not played yet in this shuffle) looked up a few at once, until one has a recording. */
+async function findMore(scope: ComposerScope, works: ClassicalWork[], n: number, skip: (c: CatalogSong) => boolean) {
+  const used = usedWorks.get(scope.label) ?? new Set<string>()
+  usedWorks.set(scope.label, used)
+  let pool = works.filter(w => !used.has(w.page))
+  if (!pool.length) { used.clear(); pool = [...works] }   // every work's had its turn: round again
+  pool.sort(() => Math.random() - 0.5)
+  const out: CatalogSong[] = []
+  for (let i = 0; i < 16 && out.length < n; i += 4) {
+    const batch = pool.slice(i, i + 4)
+    batch.forEach(w => used.add(w.page))
+    for (const hit of await Promise.all(batch.map(w => recordingOf(scope.label, w)))) {
+      if (hit && out.length < n && !skip(hit) && !out.some(x => x.key === hit.key)) out.push(hit)
     }
+  }
+  return out
+}
+
+/** The next song for a composer shuffle that's running out: another of their works, never other music. */
+export async function moreByComposer(scope: ComposerScope, skip: (c: CatalogSong) => boolean): Promise<CatalogSong | null> {
+  const works = await scopeWorks(scope).catch(() => [])
+  return works.length ? (await findMore(scope, works, 1, skip))[0] ?? null : null
+}
+
+// 随机播放: random works of this composer (the ones the filter shows), each as a recording from the catalog; the
+// first plays now, two more go in the queue behind it, and the queue keeps to this composer from then on (Player
+// asks moreByComposer for the next one instead of smart play)
+export async function shuffleWorks(scope: ComposerScope, works: ClassicalWork[], preview: (c: CatalogSong, how: 'now' | 'end') => Promise<void>,
+  started: () => void, setScope: (s: Scope) => void, nothing: () => void = () => alert(t('shuffleNothing'))) {
+  usedWorks.delete(scope.label)
+  let played = 0
+  for (const hit of await findMore(scope, works, 3, () => false)) {
+    try {
+      await preview(hit, played === 0 ? 'now' : 'end')
+      if (++played === 1) { setScope(scope); started() }
+    } catch { /* that one couldn't be fetched: the next */ }
   }
   if (!played) { started(); nothing() }
 }
 
-export function ComposerPage({ name, open, preview }: { name: string; open: (p: Page) => void; preview: (c: CatalogSong, how: 'now' | 'end') => Promise<void> }) {
+export function ComposerPage({ name, open, preview, setScope }: {
+  name: string; open: (p: Page) => void; preview: (c: CatalogSong, how: 'now' | 'end') => Promise<void>; setScope: (s: Scope) => void
+}) {
   const { data: c, error } = useLoad(() => api.composer(name), [name])
   const [filter, setFilter] = useState('')
   const [shuffling, setShuffling] = useState(false)
@@ -192,7 +249,11 @@ export function ComposerPage({ name, open, preview }: { name: string; open: (p: 
           <p className="muted small">{t('nWorks', { n: c.works.length })} · <a href={c.imslp} target="_blank" rel="noreferrer">IMSLP ↗</a></p>
           <div className="ia-buttons cl-buttons">
             <button className="blue" disabled={shuffling || !shown.length} title={t('shuffleWorksHint')}
-              onClick={() => { setShuffling(true); shuffleWorks(c.name, shown, preview, () => setShuffling(false)) }}>
+              onClick={() => {
+                setShuffling(true)
+                shuffleWorks({ kind: 'composer', name, label: c.name, genre: genre || undefined, filter: filter.trim() || undefined },
+                  shown, preview, () => setShuffling(false), setScope)
+              }}>
               <I.Shuffle size={11} /> {shuffling ? t('shuffleFinding') : genre || filter ? t('shuffleShown', { n: shown.length }) : t('shuffleWorks')}
             </button>
           </div>

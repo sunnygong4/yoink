@@ -8,7 +8,7 @@ import { getQuality, type Quality, setQuality } from './quality'
 import { getLang, setLang, t } from './i18n'
 import type { IPod } from './ipod'
 import type { Transport } from './Modes'
-import type { Queue } from './queue'
+import type { Queue, Scope } from './queue'
 import { flat, leadArtist, mainArtist } from './text'
 
 // The phone app as an iPod classic: menus on the screen, the click wheel below (go round it to scroll, tap
@@ -242,10 +242,10 @@ export default function IPodMode({ q, tr, song, lyrics, volume, setVolume, reren
   const save = (songs: Song[]) => p.phone.sync(songs, [])
   const composerLabel = (c: { name: string; zh?: string | null }) => (getLang() === 'zh' && c.zh ? c.zh : c.name)
   // 随机播放 in Classical: random works, each as a recording from the catalog (the first plays, a few more queue up)
-  function shuffleClassical(composer: string, works: ClassicalWork[]) {
+  function shuffleClassical(scope: Extract<Scope, { kind: 'composer' }>, works: ClassicalWork[]) {
     if (!works.length || busy) return
     setBusy(t('shuffleFinding'))
-    shuffleWorks(composer, works, p.preview, () => { setBusy(''); openNow() }, () => message(t('classical'), t('shuffleNothing')))
+    shuffleWorks(scope, works, p.preview, () => { setBusy(''); openNow() }, q.setScope, () => message(t('classical'), t('shuffleNothing')))
   }
   const syncing = p.phone.progress && !p.phone.progress.finished ? p.phone.progress : null
 
@@ -331,7 +331,8 @@ export default function IPodMode({ q, tr, song, lyrics, volume, setVolume, reren
         if (al === 'error') return [{ label: t('podError'), dim: true }]
         const ready = al.tracks.map(libFor).filter((x): x is Song => !!x && x.status === 'ready')
         return [
-          ...(ready.length ? [{ label: `▶ ${t('podPlayAlbum')}`, right: String(ready.length), go: () => playList(ready, 0) }] : []),
+          ...(ready.length ? [{ label: `▶ ${t('podPlayAlbum')}`, right: String(ready.length), go: () => playList(ready, 0) },
+            { label: t('shuffle'), go: () => { q.playShuffled(ready.map(x => x.id), { kind: 'album', title: al.title }); openNow() } }] : []),
           ...(ready.length < al.tracks.length ? [{ label: `+ ${t('addAlbum')}`, go: async () => {
             setBusy(al.title)
             try { await api.addAlbum(al.slug, al.id ?? undefined); message(al.title, t('albumAdding', { n: al.tracks.length - ready.length })) }
@@ -390,7 +391,7 @@ export default function IPodMode({ q, tr, song, lyrics, volume, setVolume, reren
         if (!page) return [{ label: t('forYouLoading'), dim: true }]
         if (page === 'error') return [{ label: t('podError'), dim: true }]
         const works = g ? page.works.filter(w => tags && tags !== 'error' && tags[w.page]?.includes(g)) : page.works
-        const shuffle = { label: t('shuffleWorks'), right: String(works.length), go: () => shuffleClassical(page.name, works) }
+        const shuffle = { label: t('shuffleWorks'), right: String(works.length), go: () => shuffleClassical({ kind: 'composer', name: c, label: page.name, genre: g || undefined }, works) }
         const work = (w: ClassicalWork) => ({ label: shortName(w.name), right: w.catalogue && !w.name.includes(w.catalogue) ? w.catalogue : '', more: true,
           go: () => list('work', shortName(w.name), JSON.stringify({ page: w.page, name: w.name, composer: page.name })) })
         if (s.id === 'composerWorks') return [shuffle, ...works.slice(0, 2000).map(work)]
