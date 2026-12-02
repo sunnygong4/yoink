@@ -193,11 +193,15 @@ function AppImport() {
     return () => { stop = true }
   }, [job?.total])
 
+  const [qq, setQQ] = useState('')
   async function read(files: FileList | null) {
     if (!files?.length) return
+    load(() => api.migrateParse([...files]))
+  }
+  async function load(get: () => Promise<{ songs: MigrateSong[] }>) {
     setBusy(true); setError('')
     try {
-      const r = await api.migrateParse([...files])
+      const r = await get()
       setSongs(r.songs)
       // ticked to begin with: saved songs and playlists (not songs only in the play history), not already in the library
       setPicked(new Set(r.songs.flatMap((s, i) => (!s.have && s.lists.length ? [i] : []))))
@@ -239,6 +243,14 @@ function AppImport() {
             <input type="file" multiple accept=".zip,.json,.csv,.xml,.txt,.tsv" disabled={busy}
               onChange={e => { read(e.target.files); e.target.value = '' }} />
           </label>
+        </div>
+        <div className="mig-qq">
+          <b>{t('migQQ')}</b>
+          <p className="muted small">{t('migQQSteps')}</p>
+          <form className="toolbar" onSubmit={e => { e.preventDefault(); if (qq.trim()) load(() => api.migrateQQ(qq.trim())) }}>
+            <input className="mig-qq-link" placeholder={t('migQQPlaceholder')} value={qq} onChange={e => setQQ(e.target.value)} disabled={busy} />
+            <button type="submit" disabled={busy || !qq.trim()}>{busy ? t('migReading') : t('migQQRead')}</button>
+          </form>
         </div>
       </>}
       {error && <p className="error">{error}</p>}

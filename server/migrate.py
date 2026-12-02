@@ -5,6 +5,7 @@ What's read (a .zip of any of these too, as the apps send it):
   Apple privacy.apple.com data: Apple Music Library Tracks.json, play history .csv ("Track Description": Artist - Title)
   The Music app / iTunes: Library.xml (File > Library > Export Library), a playlist's .txt or .xml export
   Any .csv with title + artist columns (Exportify, TuneMyMusic, Soundiiz...)
+QQ Music has no export: a playlist's share link is read from QQ Music's own web API instead (qq_playlist).
 """
 import csv
 import io
@@ -14,6 +15,8 @@ import re
 import threading
 import time
 import zipfile
+
+import httpx
 
 import library as lib
 
@@ -133,11 +136,70 @@ def read_file(name: str, raw: bytes, out: list):
                 out.append(s)
 
 
+# ---------- QQ Music: a playlist from its share link ----------
+
+_qq = httpx.Client(timeout=15, follow_redirects=True,
+                   headers={"User-Agent": "Mozilla/5.0", "Referer": "https://y.qq.com/"})
+
+
+class NotQQ(ValueError):
+    pass
+
+
+def qq_playlist_id(text: str) -> str:
+    """The playlist id in what was pasted: a y.qq.com link, the app's share text, or its short c6.y.qq.com link."""
+    text = text.strip()
+    if re.fullmatch(r"\d{5,}", text):
+        return text
+    m = re.search(r"https?://[^\s\"'<>，。]+", text)
+    if not m or not re.search(r"(^|\.)(qq|tencentmusic)\.com$", httpx.URL(m.group(0)).host):
+        raise NotQQ("link")
+    url = m.group(0)
+    find = lambda u: re.search(r"(?:/playlist/|[?&](?:id|disstid|dissid)=)(\d{5,})", u)
+    if not (hit := find(url)):
+        r = _qq.get(url)   # the short link: where it goes
+        hit = find(str(r.url)) or find(r.text[:200000])
+    if not hit:
+        raise NotQQ("playlist")
+    return hit.group(1)
+
+
+def qq_playlist(text: str) -> list[dict]:
+    """A public QQ Music playlist's songs (the songs found shape: title, artist, album, duration, from = its name)."""
+    pid = qq_playlist_id(text)
+    out: list[dict] = []
+    name, begin = "QQ Music", 0
+    while True:
+        r = _qq.get("https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg", params={
+            "type": 1, "json": 1, "utf8": 1, "onlysong": 0, "new_format": 1, "format": "json",
+            "disstid": pid, "song_begin": begin, "song_num": 500})
+        r.raise_for_status()
+        cd = (r.json().get("cdlist") or [None])[0]
+        if not cd:
+            raise NotQQ("private")
+        name = cd.get("dissname") or name
+        page = cd.get("songlist") or []
+        for x in page:
+            title = (x.get("title") or x.get("name") or x.get("songname") or "").strip()
+            singers = [s.get("name") for s in x.get("singer") or [] if s.get("name")]
+            if title and singers:
+                out.append({"title": title, "artist": singers[0], "album": (x.get("album") or {}).get("name") or "",
+                            **({"duration": int(x["interval"])} if x.get("interval") else {}), "from": name})
+        begin += len(page)
+        if not page or begin >= int(cd.get("total_song_num") or cd.get("songnum") or 0) or begin >= 10000:
+            return out
+
+
 def parse(files: list[tuple[str, bytes]], user: dict) -> dict:
     """The songs in these files, one per song (a song in several playlists: listed once), plays counted."""
     found: list[dict] = []
     for name, raw in files:
         read_file(name, raw, found)
+    return rows(found, user)
+
+
+def rows(found: list[dict], user: dict) -> dict:
+    """Songs read from an export (or a playlist), one each, marked if they're already in the library."""
     songs: dict[tuple, dict] = {}
     for s in found:
         k = (s["artist"].casefold(), re.sub(r"\s*[\(\[（].*", "", s["title"]).casefold())

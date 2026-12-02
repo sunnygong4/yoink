@@ -163,7 +163,9 @@ export default function IPodMode({ q, tr, song, lyrics, volume, setVolume, reren
     return () => clearInterval(timer)
   }, [tour])
   useEffect(() => { if (stack.length > 1) wentIn.current = true }, [stack.length])
-  const endTour = () => { setTour(null); api.tutorialDone('pod').catch(() => {}) }
+  const endTour = () => setTour(null)
+  // it opens by itself once: seen as soon as it's shown (Settings > About > Getting started plays it again)
+  useEffect(() => { if (tour === 0 && p.user.tutorials?.pod === false) api.tutorialDone('pod', p.user).catch(() => {}) }, [tour])
   const podSteps: { title: string; body: string; task?: string; done?: () => boolean }[] = [
     { title: t('pt1Title'), body: t('pt1Body') },
     { title: t('pt2Title'), body: t('pt2Body'), task: t('pt2Task'), done: () => scrolled.current >= 3 },

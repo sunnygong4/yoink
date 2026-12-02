@@ -1053,6 +1053,10 @@ html.pod-page body { -webkit-user-select: none; user-select: none; -webkit-touch
 .migrate .mig-how { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .migrate .mig-how p { margin-top: 3px; line-height: 1.4; }
 @media (max-width: 600px) { .migrate .mig-how { grid-template-columns: 1fr; } }
+.migrate .mig-qq { border-top: 1px solid var(--line, #ccc); margin-top: 12px; padding-top: 10px; }
+.migrate .mig-qq p { margin: 3px 0 6px; line-height: 1.4; }
+.migrate .mig-qq form { display: flex; gap: 8px; }
+.migrate .mig-qq-link { flex: 1; min-width: 0; }
 .migrate .mig-list { max-height: 46vh; overflow: auto; border: 1px solid var(--line, #c8c8c8); border-radius: 4px; }
 .migrate .mig-row { display: grid; grid-template-columns: 20px minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr); gap: 8px; align-items: center;
   padding: 3px 8px; font-size: 12px; cursor: pointer; }
@@ -1068,7 +1072,7 @@ html.pod-page body { -webkit-user-select: none; user-select: none; -webkit-touch
 .pod-host { display: contents; }
 
 /* ▶'s neighbour: play next / add to queue, ▾ to choose */
-.qbtn { position: relative; display: inline-flex; flex: none; }
+.qbtn { position: relative; display: inline-flex; flex: none; vertical-align: middle; }
 .qbtn .q-main { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .qbtn .q-more { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: none; padding: 0 5px; }
 .qbtn .ia-link.q-main { padding-right: 2px; }

@@ -878,6 +878,29 @@ async def migrate_parse(files: list[UploadFile] = File(...), user=Depends(auth.c
     return r
 
 
+class MigrateLink(BaseModel):
+    url: str
+
+
+@app.post("/api/migrate/qq")
+async def migrate_qq(body: MigrateLink, user=Depends(auth.current_user)):
+    """Moving in from QQ Music: a playlist's share link, read into songs to pick from. Nothing added yet."""
+    try:
+        found = await asyncio.to_thread(migrate.qq_playlist, body.url)
+    except migrate.NotQQ as e:
+        raise HTTPException(400, {
+            "link": i18n.tr("That isn't a QQ Music link", "这不是 QQ 音乐的链接"),
+            "playlist": i18n.tr("Couldn't find a playlist in that link", "这个链接里找不到歌单"),
+            "private": i18n.tr("Couldn't open that playlist: is it private? In QQ Music, make it public, then share it again",
+                               "打不开这个歌单：是不是设成了私密？在 QQ 音乐里把它设为公开，再分享一次"),
+        }[str(e)])
+    except Exception as e:
+        raise HTTPException(502, i18n.tr(f"QQ Music didn't answer: {e}", f"QQ 音乐没有响应：{e}"))
+    if not found:
+        raise HTTPException(400, i18n.tr("That playlist is empty", "这个歌单是空的"))
+    return await asyncio.to_thread(migrate.rows, found, user)
+
+
 class MigrateSong(BaseModel):
     title: str
     artist: str

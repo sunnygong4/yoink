@@ -167,7 +167,12 @@ async function call<T>(path: string, body?: unknown, method?: 'DELETE' | 'PUT' |
 
 export const api = {
   me: () => call<User>('/api/me'),
-  tutorialDone: (which: 'web' | 'pod', done = true) => call('/api/tutorial', { which, done }),
+  // a tutorial seen: on the server, and on the user this page holds (so it doesn't open again on the next switch
+  // between the full site and iPod mode, which don't reload the page)
+  tutorialDone: (which: 'web' | 'pod', user?: User) => {
+    if (user?.tutorials) user.tutorials[which] = true
+    return call('/api/tutorial', { which, done: true })
+  },
   admin: () => call<AdminData>('/api/admin'),
   profile: (name: string) => call<Profile>(`/api/users/${encodeURIComponent(name)}`),
   saveProfile: (bio: string, show: Record<string, string>) => call<Profile>('/api/profile', { bio, show }, 'PUT'),
@@ -250,6 +255,7 @@ export const api = {
     }
     return (await r.json()) as { songs: MigrateSong[] }
   },
+  migrateQQ: (url: string) => call<{ songs: MigrateSong[] }>('/api/migrate/qq', { url }),
   migrateAdd: (songs: MigrateSong[]) =>
     call<MigrateJob>('/api/migrate/add', { songs: songs.map(({ title, artist, album, duration }) => ({ title, artist, album, duration })) }),
   migrateStatus: () => call<MigrateJob | null>('/api/migrate'),

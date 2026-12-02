@@ -340,7 +340,7 @@ function Main({ user, onLogout }: { user: User; onLogout: () => void }) {
       {touring && <Tour steps={tourSteps} onClose={() => {
         setTouring(false)
         setImporting(false)
-        api.tutorialDone('web').catch(() => {})   // finished or skipped: once is enough (? plays it again)
+        api.tutorialDone('web', user).catch(() => {})   // finished or skipped: once is enough (? plays it again)
       }} />}
     </div>
   )
