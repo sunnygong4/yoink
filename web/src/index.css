@@ -1053,6 +1053,8 @@ html.pod-page body { -webkit-user-select: none; user-select: none; -webkit-touch
 .migrate .mig-how { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .migrate .mig-how p { margin-top: 3px; line-height: 1.4; }
 @media (max-width: 600px) { .migrate .mig-how { grid-template-columns: 1fr; } }
+.migrate .mig-po { margin-top: 10px; }
+.migrate .mig-po p { margin-top: 3px; line-height: 1.4; }
 .migrate .mig-qq { border-top: 1px solid var(--line, #ccc); margin-top: 12px; padding-top: 10px; }
 .migrate .mig-qq p { margin: 3px 0 6px; line-height: 1.4; }
 .migrate .mig-qq form { display: flex; gap: 8px; }

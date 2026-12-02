@@ -236,6 +236,10 @@ function AppImport() {
           <div><b>{t('migSpotify')}</b><p className="muted small">{t('migSpotifySteps')}</p></div>
           <div><b>{t('migApple')}</b><p className="muted small">{t('migAppleSteps')}</p></div>
         </div>
+        <div className="mig-po">
+          <b>{t('migPO')}</b>
+          <p className="muted small">{t('migPOSteps')} <a href="https://playlistout.lengxiqwq.com" target="_blank" rel="noreferrer">playlistout.lengxiqwq.com ↗</a></p>
+        </div>
         <p className="muted small">{t('migOther')}</p>
         <div className="toolbar">
           <label className="filepick">

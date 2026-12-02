@@ -5,6 +5,8 @@ What's read (a .zip of any of these too, as the apps send it):
   Apple privacy.apple.com data: Apple Music Library Tracks.json, play history .csv ("Track Description": Artist - Title)
   The Music app / iTunes: Library.xml (File > Library > Export Library), a playlist's .txt or .xml export
   Any .csv with title + artist columns (Exportify, TuneMyMusic, Soundiiz...)
+  Playlist Out (github.com/LengxiQwQ/playlistout: NetEase, QQ, Kugou, Kuwo, Qishui, Migu... playlists): its .csv
+    (title,artist,album,isrc,duration,url,...; "# ..." notes first, sometimes) and its 歌单合集 .zip of them
 QQ Music has no export: a playlist's share link is read from QQ Music's own web API instead (qq_playlist).
 """
 import csv
@@ -88,6 +90,31 @@ def _label(name: str) -> str:
     return re.sub(r"\.[^.]+$", "", base)
 
 
+PLAYLIST_OUT = ["title", "artist", "album", "isrc", "duration"]
+
+
+def _csv_lines(text: str) -> str:
+    """The table without the "# ..." notes some exporters (Playlist Out) put above the header."""
+    lines = text.lstrip("\ufeff").splitlines(keepends=True)
+    while lines and (lines[0].startswith("#") or not lines[0].strip()):
+        lines.pop(0)
+    return "".join(lines)
+
+
+def _is_playlist_out(text: str) -> bool:
+    head = _csv_lines(text).split("\n", 1)[0].strip().lower()
+    return [c.strip() for c in head.split(",")][:5] == PLAYLIST_OUT
+
+
+def _playlist_out_name(name: str) -> str:
+    """Playlist Out's file names: "【QQ 音乐】Name - Creator.csv" (in its .zip: "Name - Creator.csv", maybe " (2)")."""
+    base = re.sub(r"\.[^.]+$", "", name.rsplit("/", 1)[-1])
+    base = re.sub(r"\s*\(\d+\)$", "", base)
+    had = re.match(r"【[^】]*】\s*", base)
+    base = base[had.end():] if had else base
+    return (base.rsplit(" - ", 1)[0] if " - " in base else base).strip() or base
+
+
 def _text(raw: bytes) -> str:
     for enc in ("utf-8-sig", "utf-16"):
         try:
@@ -104,8 +131,11 @@ def read_file(name: str, raw: bytes, out: list):
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
             for info in z.infolist():
                 n = info.filename.lower()
-                if info.file_size < MAX_FILE and n.endswith((".json", ".csv", ".xml", ".txt")) and not n.startswith("__macosx") \
-                        and re.search(r"music|playlist|library|streaming|track|spotify", n):
+                if info.file_size >= MAX_FILE or not n.endswith((".json", ".csv", ".xml", ".txt")) or n.startswith("__macosx"):
+                    continue
+                # Spotify / Apple: their music files by name; Playlist Out's 歌单合集: any of its playlist .csv
+                if re.search(r"music|playlist|library|streaming|track|spotify", n) \
+                        or (n.endswith(".csv") and _is_playlist_out(_text(z.read(info)[:4096]))):
                     try:
                         read_file(info.filename, z.read(info), out)
                     except Exception as e:   # one odd file in the archive: the rest still count
@@ -127,11 +157,19 @@ def read_file(name: str, raw: bytes, out: list):
                     s["from"] = pl.get("Name") or where
                     out.append(s)
     elif low.endswith((".csv", ".txt", ".tsv")):
-        text = _text(raw)
+        text = _csv_lines(_text(raw))
         first = text.split("\n", 1)[0]
         delim = "\t" if first.count("\t") > first.count(",") else ","
+        po = _is_playlist_out(text)
+        if po:
+            where = _playlist_out_name(name)
         for row in csv.DictReader(io.StringIO(text), delimiter=delim):
-            if (s := _song({k: v for k, v in row.items() if k})):
+            row = {k: v for k, v in row.items() if k}
+            if po:   # its artists are "A, B": the first; its duration is in seconds
+                row["artist"] = re.split(r"\s*[,，、/]\s*", row.get("artist") or "")[0]
+            if (s := _song(row)):
+                if po and str(row.get("duration") or "").strip().isdigit():
+                    s["duration"] = int(row["duration"])
                 s["from"] = where
                 out.append(s)
 
